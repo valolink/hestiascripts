@@ -234,6 +234,16 @@ func checkFail2ban(ctx context.Context, env *Env) []Result {
 				Because("Vulnerability scanners can hammer the sites indefinitely: every probe is a WordPress 404 rendered in PHP.").
 				Fixed("hs op f2b-scanner-jail"))
 		}
+		bctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, berr := s.Run(bctx, "fail2ban-client", "status", "vl-bait")
+		cancel()
+		if serr == nil && berr != nil {
+			// web1 2026-11-30: a scanner filled rtl-saatio.fi's PHP workers,
+			// got 504s instead of 404s, and vl-scanner counted 3 hits of 1647.
+			rs = append(rs, New(Warn, "no bait jail").
+				Because("A scanner that overloads a site gets gateway errors instead of 404s and escapes the scanner jail; the bait jail bans on the secret-file paths it asks for, whatever the answer.").
+				Fixed("hs op f2b-scanner-jail (also brings the scanner filter up to date)"))
+		}
 	}
 	// The self-ban guard: the nginx→apache hop is logged with the box's own
 	// address, so a wp-login flood without ignoreip bans the server itself
@@ -245,6 +255,11 @@ func checkFail2ban(ctx context.Context, env *Env) []Result {
 	}
 	if jail := readString(s, "/etc/fail2ban/jail.d/vl-scanner.conf"); jail != "" && !regexp.MustCompile(`(?m)^\s*ignoreip\s*=`).MatchString(jail) {
 		rs = append(rs, New(Warn, "scanner jail can ban this box's own addresses").For("vl-scanner jail").
+			Because("The box's own loopback requests (wp-cron, REST) are in the same logs; banning itself breaks them.").
+			Fixed("hs op f2b-restart (adds ignoreip for this box's addresses)"))
+	}
+	if jail := readString(s, "/etc/fail2ban/jail.d/vl-bait.conf"); jail != "" && !regexp.MustCompile(`(?m)^\s*ignoreip\s*=`).MatchString(jail) {
+		rs = append(rs, New(Warn, "bait jail can ban this box's own addresses").For("vl-bait jail").
 			Because("The box's own loopback requests (wp-cron, REST) are in the same logs; banning itself breaks them.").
 			Fixed("hs op f2b-restart (adds ignoreip for this box's addresses)"))
 	}

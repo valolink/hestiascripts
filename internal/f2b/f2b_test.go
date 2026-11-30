@@ -46,6 +46,9 @@ func TestRepair(t *testing.T) {
 	if !strings.Contains(read(Filter), "xmlrpc") {
 		t.Error("filter not patched")
 	}
+	if want := "failregex = ^<HOST> .* \"POST [^\"]*wp-login\\.php[^\"]*\" 200\\b\n            ^<HOST> .* \"POST .*xmlrpc\\.php"; !strings.Contains(read(Filter), want) {
+		t.Errorf("wp-login line still counts successful logins:\n%s", read(Filter))
+	}
 	if !strings.Contains(read(Jail), "ignoreip = 127.0.0.1/8 ::1 10.0.0.5 2a01::1") {
 		t.Errorf("self-ban guard missing:\n%s", read(Jail))
 	}
@@ -77,10 +80,31 @@ func TestRepairGuardsTheScannerJail(t *testing.T) {
 	if !strings.Contains(scanner, "ignoreip = 127.0.0.1/8 ::1 10.0.0.5") {
 		t.Errorf("guard not in [vl-scanner]:\n%s", got)
 	}
-	if !strings.Contains(got[strings.Index(got, "[recidive]"):], `ignoreregex = \[vl-scanner\]`) {
+	if !strings.Contains(got[strings.Index(got, "[recidive]"):], `ignoreregex = \[vl-(?:scanner|bait)\]`) {
 		t.Errorf("recidive exclusion lost:\n%s", got)
 	}
 	if strings.Contains(got[strings.Index(got, "[recidive]"):], "ignoreip") {
 		t.Errorf("guard leaked into [recidive]:\n%s", got)
+	}
+}
+
+func TestRepairGuardsTheBaitJail(t *testing.T) {
+	d := t.TempDir()
+	Dir = d
+	t.Setenv("HS_STATE_DIR", filepath.Join(d, "state"))
+	os.MkdirAll(d+"/jail.d", 0o755)
+	tpl, err := os.ReadFile("../../templates/fail2ban/vl-bait-jail.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(d+"/"+BaitJail, tpl, 0o644)
+	run := func(context.Context, string, ...string) (string, error) { return "OK", nil }
+	var w bytes.Buffer
+	if err := Repair(context.Background(), &w, run, "10.0.0.5"); err != nil {
+		t.Fatalf("%v\n%s", err, w.String())
+	}
+	b, _ := os.ReadFile(d + "/" + BaitJail)
+	if got := string(b); !strings.Contains(got[strings.Index(got, "[vl-bait]"):], "ignoreip = 127.0.0.1/8 ::1 10.0.0.5") {
+		t.Errorf("guard not in [vl-bait]:\n%s", got)
 	}
 }

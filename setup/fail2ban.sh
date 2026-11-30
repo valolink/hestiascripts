@@ -207,7 +207,7 @@ _fail2ban_wp_jail() {
 
   echo ""
   echo "  This will create:"
-  echo "    $_F2B_FILTER  — matches POST requests to wp-login.php and xmlrpc.php in nginx logs"
+  echo "    $_F2B_FILTER  — matches failed wp-login.php POSTs and POSTs to xmlrpc.php in nginx logs"
   echo "    $_F2B_JAIL    — 10 attempts in 1h = 24h ban, watches /var/log/nginx/domains/*.log"
   echo ""
 
@@ -221,7 +221,7 @@ _fail2ban_wp_jail() {
   cat > "$_F2B_FILTER" <<'EOF'
 [Definition]
 allowipv6 = auto
-failregex = ^<HOST> .* "POST .*wp-login\.php
+failregex = ^<HOST> .* "POST [^"]*wp-login\.php[^"]*" 200\b
             ^<HOST> .* "POST .*xmlrpc\.php
 ignoreregex =
 EOF

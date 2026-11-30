@@ -1,6 +1,7 @@
 // Package f2b is setup/fail2ban.sh's repair logic, one change at a time and
 // each printed: the self-ban guard, the silenced ban mails, the xmlrpc
-// filter line, and disabling jails whose log files do not exist on this box
+// filter line, failed-only wp-login counting, and disabling jails whose log
+// files do not exist on this box
 // (fail2ban refuses to start on those, reporting one per test run).
 package f2b
 
@@ -23,9 +24,13 @@ var (
 	Filter = "filter.d/wordpress.conf"
 	// ScannerJail is hs op f2b-scanner-jail's (templates/fail2ban/vl-scanner-jail.conf).
 	ScannerJail = "jail.d/vl-scanner.conf"
-	missing     = regexp.MustCompile(`any log file for (\S+) jail`)
-	mailAct     = regexp.MustCompile(`%\(action_mwl?\)s`)
-	sectionH    = func(j string) *regexp.Regexp { return regexp.MustCompile(`(?m)^\[` + regexp.QuoteMeta(j) + `\]`) }
+	// BaitJail is installed by the same operation (templates/fail2ban/vl-bait-jail.conf).
+	BaitJail = "jail.d/vl-bait.conf"
+	missing  = regexp.MustCompile(`any log file for (\S+) jail`)
+	mailAct  = regexp.MustCompile(`%\(action_mwl?\)s`)
+	// anyLogin is the wp-login line as installed until 2026-11-30.
+	anyLogin = regexp.MustCompile(`(?m)^(\s*(?:failregex\s*=\s*)?)\^<HOST> \.\* "POST \.\*wp-login\\\.php[ \t]*$`)
+	sectionH = func(j string) *regexp.Regexp { return regexp.MustCompile(`(?m)^\[` + regexp.QuoteMeta(j) + `\]`) }
 )
 
 func path(rel string) string { return Dir + "/" + rel }
@@ -71,12 +76,21 @@ func Repair(ctx context.Context, w io.Writer, run Runner, selfIPs string) error 
 			return err
 		}
 	}
+	// 2b. Filters that count every wp-login POST, successful logins included
+	// (a successful login answers 302, a failed one 200).
+	if b, err := os.ReadFile(path(Filter)); err == nil && anyLogin.Match(b) {
+		out := anyLogin.ReplaceAllString(string(b), `${1}^<HOST> .* "POST [^"]*wp-login\.php[^"]*" 200\b`)
+		bak, err := conf.Write(path(Filter), out, 0o644)
+		if report(w, Filter+": count only failed wp-login POSTs (answer 200), not successful logins", bak, err) != nil {
+			return err
+		}
+	}
 	// 3. Never ban the box itself: the nginx→apache hop is logged with the
 	// host's own address, so a wp-login flood banned the server's IP and
-	// 502'd every site (2026-07-05, 8dmeditaatiot + web1). The scanner jail
-	// reads the same logs, and the box's own loopback requests (wp-cron,
-	// REST) can 404 too.
-	for _, j := range []struct{ file, section string }{{Jail, "wordpress"}, {ScannerJail, "vl-scanner"}} {
+	// 502'd every site (2026-07-05, 8dmeditaatiot + web1). The scanner and
+	// bait jails read the same logs, and the box's own loopback requests
+	// (wp-cron, REST) can 404 too.
+	for _, j := range []struct{ file, section string }{{Jail, "wordpress"}, {ScannerJail, "vl-scanner"}, {BaitJail, "vl-bait"}} {
 		b, err := os.ReadFile(path(j.file))
 		if err != nil {
 			continue

@@ -49,7 +49,7 @@ func TestFail2banOnlyCountsSinceStart(t *testing.T) {
 			Files:    map[string]string{"/var/log/fail2ban.log": log},
 			Cmds: map[string]sys.FakeCmd{
 				"systemctl is-active --quiet fail2ban": {},
-				"fail2ban-client status wordpress":     {}, "fail2ban-client status vl-scanner": {},
+				"fail2ban-client status wordpress":     {}, "fail2ban-client status vl-scanner": {}, "fail2ban-client status vl-bait": {},
 				"systemctl show fail2ban -p ActiveEnterTimestamp --value --timestamp=unix": {Out: fmt.Sprintf("@%d\n", started.Unix())},
 			},
 		}

@@ -21,6 +21,8 @@ const (
 	f2bFilter   = "/etc/fail2ban/filter.d/wordpress.conf"
 	f2bScanJail = "/etc/fail2ban/jail.d/vl-scanner.conf"
 	f2bScanFilt = "/etc/fail2ban/filter.d/vl-scanner.conf"
+	f2bBaitJail = "/etc/fail2ban/jail.d/vl-bait.conf"
+	f2bBaitFilt = "/etc/fail2ban/filter.d/vl-bait.conf"
 	maldetConf  = "/usr/local/maldetect/conf.maldet"
 	uuFile      = "/etc/apt/apt.conf.d/50unattended-upgrades"
 	sshDropIn   = "/etc/ssh/sshd_config.d/00-hs-keys-only.conf"
@@ -70,7 +72,7 @@ func init() {
 	register(Op{
 		ID: "f2b-wp-jail", Title: "Fail2ban WordPress jail", Section: "security", Risk: Change,
 		Resolves: "fail2ban", Applies: summaryHas("no WordPress jail"),
-		Note:    "Bans IPs that brute-force wp-login.php or xmlrpc.php: 10 attempts within an hour → banned for a day. Never bans this box's own addresses.",
+		Note:    "Bans IPs that brute-force wp-login.php or xmlrpc.php: 10 failed logins or xmlrpc POSTs within an hour → banned for a day. Successful logins do not count. Never bans this box's own addresses.",
 		How:     "`hs conf install` writes the filter and jail from templates/fail2ban/ (printing what changes, keeping previous files). An empty placeholder log in /var/log/nginx/domains keeps the log glob from matching nothing (fail2ban refuses to start then). `hs f2b repair` adds ignoreip for this box's own addresses — the nginx→apache hop is logged with them, and a wp-login flood once banned the server itself and 502'd every site (2026-07-05) — turns Hestia's per-ban mails off (they flooded the production inbox and stalled fail2ban's queue), and disables any jail whose log files do not exist here; each change is printed. `hs f2b reload` reloads, killing a stuck daemon after 3 s.",
 		Undo:    "rm /etc/fail2ban/jail.d/wordpress.conf /etc/fail2ban/filter.d/wordpress.conf && hs f2b reload",
 		Recheck: []string{"fail2ban"},
@@ -84,7 +86,7 @@ func init() {
 			}
 			jail, _ := repoFile(env, "templates/fail2ban/wordpress-jail.conf")
 			return []Step{
-				confInstall("the filter: POSTs to wp-login.php and xmlrpc.php", filter, f2bFilter),
+				confInstall("the filter: failed wp-login.php POSTs (answer 200) and POSTs to xmlrpc.php", filter, f2bFilter),
 				confInstall("the jail: 10 in 1 h → 24 h ban", jail, f2bJail),
 				{Why: "the log glob must match at least one file", Argv: []string{"sh", "-c", "install -d /var/log/nginx/domains && touch /var/log/nginx/domains/wordpress-watch.log"}},
 				{Why: "self-ban guard, quiet ban mails, jails without logs; config test", Argv: []string{self(), "f2b", "repair"}},
@@ -95,10 +97,12 @@ func init() {
 	})
 	register(Op{
 		ID: "f2b-scanner-jail", Title: "Fail2ban scanner jail", Section: "security", Risk: Change,
-		Resolves: "fail2ban", Applies: summaryHas("no scanner jail"),
-		Note:    "Bans addresses that hammer the sites with vulnerability probes: 40 non-asset 404s within 5 minutes → web ports closed to them for an hour, doubling on repeats up to a week. SSH and the panel are never part of the ban, and these bans never escalate through recidive.",
-		How:     "`hs conf install` writes the filter and jail from templates/fail2ban/vl-scanner-*.conf (printing what changes, keeping previous files). The filter counts 403/404/444 answers to anything that is not a static asset, from the per-domain access logs in /var/log/apache2/domains (nginx and Apache both log the client there); Googlebot, bingbot, Applebot, Uptime Kuma and EngineLink's probes are ignored, and so is a page's own script asking for a path under the page (https Referer /kassa/ → /kassa/undefinedwc/…, a broken relative URL that banned energiatuote.fi shoppers mid-checkout). The jail bans on http,https only, and its [recidive] stanza keeps scanner bans out of the all-ports recidive jail, so a false positive can cost a visitor an hour of the websites but never anyone's SSH. `hs f2b repair` adds this box's own addresses to ignoreip and runs the config test; `hs f2b reload` applies.",
-		Undo:    "rm " + f2bScanJail + " " + f2bScanFilt + " && hs f2b reload",
+		Resolves: "fail2ban", Applies: func(r check.Result) bool {
+			return strings.Contains(r.Summary, "no scanner jail") || strings.Contains(r.Summary, "no bait jail")
+		},
+		Note:    "Bans addresses that hammer the sites with vulnerability probes: 40 non-asset 404s or gateway errors within 5 minutes → web ports closed to them for an hour, doubling on repeats up to a week; 3 requests for secret files (.env, keys, config dumps) within 10 minutes → a day. SSH and the panel are never part of the ban, and these bans never escalate through recidive.",
+		How:     "`hs conf install` writes the filters and jails from templates/fail2ban/vl-scanner-*.conf and vl-bait-*.conf (printing what changes, keeping previous files). The bait filter counts requests for secret files whatever the answer, because a scanner that overloads the site gets 504s and redirects (web1 2026-11-30). The scanner filter counts 403/404/444 and 502/503/504 answers to anything that is not a static asset, from the per-domain access logs in /var/log/apache2/domains (nginx and Apache both log the client there); Googlebot, bingbot, Applebot, Uptime Kuma and EngineLink's probes are ignored, and so is a page's own script asking for a path under the page (https Referer /kassa/ → /kassa/undefinedwc/…, a broken relative URL that banned energiatuote.fi shoppers mid-checkout). The jail bans on http,https only, and its [recidive] stanza keeps scanner bans out of the all-ports recidive jail, so a false positive can cost a visitor an hour of the websites but never anyone's SSH. `hs f2b repair` adds this box's own addresses to ignoreip and runs the config test; `hs f2b reload` applies.",
+		Undo:    "rm " + f2bScanJail + " " + f2bScanFilt + " " + f2bBaitJail + " " + f2bBaitFilt + " && hs f2b reload",
 		Recheck: []string{"fail2ban"},
 		Plan: func(_ context.Context, env *check.Env, _ Target, _ Values) ([]Step, error) {
 			if !have(env, "fail2ban-client") {
@@ -109,12 +113,20 @@ func init() {
 				return nil, err
 			}
 			jail, _ := repoFile(env, "templates/fail2ban/vl-scanner-jail.conf")
+			baitFilter, err := repoFile(env, "templates/fail2ban/vl-bait-filter.conf")
+			if err != nil {
+				return nil, err
+			}
+			baitJail, _ := repoFile(env, "templates/fail2ban/vl-bait-jail.conf")
 			return []Step{
-				confInstall("the filter: non-asset 403/404/444 answers", filter, f2bScanFilt),
+				confInstall("the filter: non-asset 403/404/444 and 502/503/504 answers", filter, f2bScanFilt),
 				confInstall("the jail: 40 in 5 min → web ports banned 1 h, doubling", jail, f2bScanJail),
+				confInstall("the bait filter: requests for secret files, any answer", baitFilter, f2bBaitFilt),
+				confInstall("the bait jail: 3 in 10 min → web ports banned 1 day, doubling", baitJail, f2bBaitJail),
 				{Why: "self-ban guard, jails without logs; config test", Argv: []string{self(), "f2b", "repair"}},
 				{Why: "apply", Argv: []string{self(), "f2b", "reload"}},
 				{Why: "the jail is live", Argv: []string{"timeout", "5", "fail2ban-client", "status", "vl-scanner"}},
+				{Why: "the bait jail is live", Argv: []string{"timeout", "5", "fail2ban-client", "status", "vl-bait"}},
 			}, nil
 		},
 	})
@@ -124,7 +136,7 @@ func init() {
 			return strings.Contains(r.Summary, "unresponsive") || strings.Contains(r.Summary, "own addresses")
 		},
 		Note:    "Applies the repairs, then restarts. In-memory bans are lost; jails refill from the logs.",
-		How:     "`hs f2b repair`: self-ban guard in the WordPress jail, Hestia's per-ban mails off (ban-only action — the bans are the same), the xmlrpc line in an old filter, jails whose logs are missing disabled (jail.local sections in place, others by a jail.d/zzz-disable-<jail>.conf override); every change printed with its backup. `hs f2b restart`: systemctl restart, and if that does not return in 3 s the daemon's queue is stuck (a mail action blocked on SMTP) — it is killed and started again.",
+		How:     "`hs f2b repair`: self-ban guard in the WordPress jail, Hestia's per-ban mails off (ban-only action — the bans are the same), the xmlrpc line and failed-only wp-login counting in an old filter, jails whose logs are missing disabled (jail.local sections in place, others by a jail.d/zzz-disable-<jail>.conf override); every change printed with its backup. `hs f2b restart`: systemctl restart, and if that does not return in 3 s the daemon's queue is stuck (a mail action blocked on SMTP) — it is killed and started again.",
 		Undo:    "Restore the files listed as “previous file kept”.",
 		Recheck: []string{"fail2ban"},
 		Plan: func(_ context.Context, env *check.Env, _ Target, _ Values) ([]Step, error) {
